@@ -3,7 +3,7 @@
  *
  * Tools: spawn_agent, send_to_agent, stop_agent, list_agents
  *
- * Usage: pi -e ~/.pi/agent/extensions/subagents/index.ts
+ * Usage: pi -e ~/repos/pi-subagents
  */
 
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
@@ -22,6 +22,34 @@ import {
 
 const WIDGET_KEY = "subagents";
 const WIDGET_THROTTLE_MS = 250;
+
+interface SpawnDetails {
+	error?: boolean;
+	name: string;
+	model?: string;
+	thinkingLevel?: ThinkingLevel;
+}
+
+interface SendDetails {
+	error?: boolean;
+	name: string;
+	model?: string;
+	inputTokens?: number;
+	outputTokens?: number;
+	cost?: number;
+	thinkingTokens?: number;
+	totalPrompts?: number;
+	toolCount?: number;
+}
+
+interface StopDetails {
+	error?: boolean;
+	name: string;
+}
+
+interface ListDetails {
+	count: number;
+}
 
 export default function (pi: ExtensionAPI) {
 	const agents = new Map<string, SubAgent>();
@@ -48,7 +76,7 @@ export default function (pi: ExtensionAPI) {
 
 	// -- spawn_agent ----------------------------------------------------------
 
-	pi.registerTool({
+	pi.registerTool<typeof spawnParams, SpawnDetails>({
 		name: "spawn_agent",
 		label: "Spawn Agent",
 		description: [
@@ -57,17 +85,7 @@ export default function (pi: ExtensionAPI) {
 			"Use different models for different perspectives.",
 			"The system_prompt is appended to the agent's default system prompt.",
 		].join(" "),
-		parameters: Type.Object({
-			name: Type.String({ description: "Unique name for this agent (e.g. 'reviewer-a', 'debater-b')" }),
-			model: Type.String({ description: "Model to use, e.g. 'litellm/claude-opus-4-6' or 'openai-codex/gpt-5.3-codex'" }),
-			system_prompt: Type.Optional(Type.String({ description: "System prompt to append (role, instructions, constraints)" })),
-			thinking: Type.Optional(
-				StringEnum(["off", "minimal", "low", "medium", "high", "xhigh"] as const, {
-					description: "Thinking level. Default: off. xhigh only for OpenAI codex models.",
-					default: "off",
-				}),
-			),
-		}),
+		parameters: spawnParams,
 
 		async execute(_toolCallId, params, _signal, _onUpdate, execCtx) {
 			const { name, model, system_prompt, thinking } = params;
@@ -76,7 +94,7 @@ export default function (pi: ExtensionAPI) {
 			if (agents.has(name)) {
 				return {
 					content: [{ type: "text", text: `Agent "${name}" already exists. Stop it first or use a different name.` }],
-					isError: true,
+					details: { error: true, name },
 				};
 			}
 
@@ -101,7 +119,7 @@ export default function (pi: ExtensionAPI) {
 				const msg = err instanceof Error ? err.message : String(err);
 				return {
 					content: [{ type: "text", text: `Failed to spawn agent "${name}": ${msg}` }],
-					isError: true,
+					details: { error: true, name },
 				};
 			}
 		},
@@ -121,15 +139,16 @@ export default function (pi: ExtensionAPI) {
 		renderResult(result, _options, theme) {
 			const text = result.content[0];
 			const msg = text?.type === "text" ? text.text : "";
-			const color = result.isError ? "error" : "success";
-			const icon = result.isError ? "✗" : "✓";
+			const isError = result.details?.error;
+			const color = isError ? "error" : "success";
+			const icon = isError ? "✗" : "✓";
 			return new Text(theme.fg(color, `${icon} ${msg}`), 0, 0);
 		},
 	});
 
 	// -- send_to_agent --------------------------------------------------------
 
-	pi.registerTool({
+	pi.registerTool<typeof sendParams, SendDetails>({
 		name: "send_to_agent",
 		label: "Send to Agent",
 		description: [
@@ -138,10 +157,7 @@ export default function (pi: ExtensionAPI) {
 			"all previous messages. Use this for multi-turn conversations like",
 			"reviews, debates, iterative refinement, etc.",
 		].join(" "),
-		parameters: Type.Object({
-			name: Type.String({ description: "Name of the agent to send to" }),
-			message: Type.String({ description: "Message to send" }),
-		}),
+		parameters: sendParams,
 
 		async execute(_toolCallId, params, _signal, _onUpdate, execCtx) {
 			const { name, message } = params;
@@ -152,14 +168,14 @@ export default function (pi: ExtensionAPI) {
 				const available = agents.size > 0 ? Array.from(agents.keys()).join(", ") : "none";
 				return {
 					content: [{ type: "text", text: `Agent "${name}" not found. Available: ${available}` }],
-					isError: true,
+					details: { error: true, name },
 				};
 			}
 
 			if (!agent.stats.idle) {
 				return {
 					content: [{ type: "text", text: `Agent "${name}" is busy. Wait for it to finish.` }],
-					isError: true,
+					details: { error: true, name },
 				};
 			}
 
@@ -186,7 +202,7 @@ export default function (pi: ExtensionAPI) {
 				renderWidget();
 				return {
 					content: [{ type: "text", text: `Error from agent "${name}": ${msg}` }],
-					isError: true,
+					details: { error: true, name },
 				};
 			}
 		},
@@ -205,27 +221,23 @@ export default function (pi: ExtensionAPI) {
 		},
 
 		renderResult(result, { expanded }, theme) {
-			if (result.isError) {
+			if (result.details?.error) {
 				const text = result.content[0];
 				return new Text(theme.fg("error", `✗ ${text?.type === "text" ? text.text : ""}`), 0, 0);
 			}
 
-			const d = result.details as {
-				name: string; model: string;
-				inputTokens: number; outputTokens: number; cost: number;
-				thinkingTokens: number; totalPrompts: number; toolCount: number;
-			} | undefined;
+			const d = result.details;
 			const text = result.content[0];
 			const response = text?.type === "text" ? text.text : "";
-			const shortModel = d ? (d.model.split("/").pop() || d.model) : "";
+			const shortModel = d?.model ? (d.model.split("/").pop() || d.model) : "";
 			const parts: string[] = [];
 			if (d) {
-				parts.push(shortModel);
-				parts.push(`${d.toolCount} tools`);
-				parts.push(`${d.inputTokens + d.outputTokens} tok`);
-				if (d.thinkingTokens > 0) parts.push(`${d.thinkingTokens} think`);
-				if (d.cost > 0) parts.push(`$${d.cost.toFixed(3)}`);
-				parts.push(`msgs:${d.totalPrompts}`);
+				if (shortModel) parts.push(shortModel);
+				if (d.toolCount) parts.push(`${d.toolCount} tools`);
+				if (d.inputTokens != null && d.outputTokens != null) parts.push(`${d.inputTokens + d.outputTokens} tok`);
+				if (d.thinkingTokens && d.thinkingTokens > 0) parts.push(`${d.thinkingTokens} think`);
+				if (d.cost && d.cost > 0) parts.push(`$${d.cost.toFixed(3)}`);
+				if (d.totalPrompts) parts.push(`msgs:${d.totalPrompts}`);
 			}
 			const stats = parts.join(", ");
 
@@ -252,13 +264,11 @@ export default function (pi: ExtensionAPI) {
 
 	// -- stop_agent -----------------------------------------------------------
 
-	pi.registerTool({
+	pi.registerTool<typeof stopParams, StopDetails>({
 		name: "stop_agent",
 		label: "Stop Agent",
 		description: "Stop and remove a running sub-agent. Frees its resources.",
-		parameters: Type.Object({
-			name: Type.String({ description: "Name of the agent to stop" }),
-		}),
+		parameters: stopParams,
 
 		async execute(_toolCallId, params, _signal, _onUpdate, execCtx) {
 			ctx = execCtx;
@@ -266,14 +276,20 @@ export default function (pi: ExtensionAPI) {
 			const agent = agents.get(name);
 
 			if (!agent) {
-				return { content: [{ type: "text", text: `Agent "${name}" not found.` }], isError: true };
+				return {
+					content: [{ type: "text", text: `Agent "${name}" not found.` }],
+					details: { error: true, name },
+				};
 			}
 
 			await killAgent(agent);
 			agents.delete(name);
 			renderWidget();
 
-			return { content: [{ type: "text", text: `Agent "${name}" stopped.` }] };
+			return {
+				content: [{ type: "text", text: `Agent "${name}" stopped.` }],
+				details: { name },
+			};
 		},
 
 		renderCall(args, theme) {
@@ -283,21 +299,24 @@ export default function (pi: ExtensionAPI) {
 		renderResult(result, _options, theme) {
 			const text = result.content[0];
 			const msg = text?.type === "text" ? text.text : "";
-			return new Text(theme.fg(result.isError ? "error" : "success", msg), 0, 0);
+			return new Text(theme.fg(result.details?.error ? "error" : "success", msg), 0, 0);
 		},
 	});
 
 	// -- list_agents ----------------------------------------------------------
 
-	pi.registerTool({
+	pi.registerTool<typeof listParams, ListDetails>({
 		name: "list_agents",
 		label: "List Agents",
 		description: "List all running sub-agents with their status, model, token counts, and message counts.",
-		parameters: Type.Object({}),
+		parameters: listParams,
 
 		async execute(_toolCallId, _params, _signal, _onUpdate, _execCtx) {
 			if (agents.size === 0) {
-				return { content: [{ type: "text", text: "No agents running." }] };
+				return {
+					content: [{ type: "text", text: "No agents running." }],
+					details: { count: 0 },
+				};
 			}
 
 			const lines: string[] = [];
@@ -314,7 +333,10 @@ export default function (pi: ExtensionAPI) {
 				);
 			}
 
-			return { content: [{ type: "text", text: lines.join("\n") }] };
+			return {
+				content: [{ type: "text", text: lines.join("\n") }],
+				details: { count: agents.size },
+			};
 		},
 
 		renderCall(_args, theme) {
@@ -341,3 +363,27 @@ export default function (pi: ExtensionAPI) {
 		widgetInterval = setInterval(renderWidget, 2000);
 	});
 }
+
+// Parameter schemas (hoisted for type inference)
+const spawnParams = Type.Object({
+	name: Type.String({ description: "Unique name for this agent (e.g. 'reviewer-a', 'debater-b')" }),
+	model: Type.String({ description: "Model to use, e.g. 'anthropic/claude-opus-4-6' or 'openai/gpt-5.3-codex'" }),
+	system_prompt: Type.Optional(Type.String({ description: "System prompt to append (role, instructions, constraints)" })),
+	thinking: Type.Optional(
+		StringEnum(["off", "minimal", "low", "medium", "high", "xhigh"] as const, {
+			description: "Thinking level. Default: off. xhigh only for OpenAI codex models.",
+			default: "off",
+		}),
+	),
+});
+
+const sendParams = Type.Object({
+	name: Type.String({ description: "Name of the agent to send to" }),
+	message: Type.String({ description: "Message to send" }),
+});
+
+const stopParams = Type.Object({
+	name: Type.String({ description: "Name of the agent to stop" }),
+});
+
+const listParams = Type.Object({});

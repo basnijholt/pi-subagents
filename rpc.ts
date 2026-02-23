@@ -420,7 +420,7 @@ export function truncLine(text: string, maxLen: number): string {
 }
 
 export interface WidgetTheme {
-	fg: (color: string, text: string) => string;
+	fg: (color: any, text: string) => string;
 	bold: (text: string) => string;
 }
 

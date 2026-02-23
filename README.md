@@ -50,7 +50,7 @@ import {
   killAgent,
 } from "pi-subagents/rpc.js";
 
-const agent = spawnRpcAgent("my-agent", "litellm/claude-opus-4-6", "high", "You are a helper.", process.cwd());
+const agent = spawnRpcAgent("my-agent", "anthropic/claude-opus-4-6", "high", "You are a helper.", process.cwd());
 const response = await rpcPromptAndWait(agent, "Hello!");
 await killAgent(agent);
 ```
